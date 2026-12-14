@@ -1,0 +1,9 @@
+package-lock.json
+.cache/
+/environment/
+/output/
+/fingerprints/
+/packages/
+/node_modules/
+/apks/
+/test/

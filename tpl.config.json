@@ -1,0 +1,40 @@
+{
+  "output": "output",
+  "jobs": null,
+  "tools": {
+    "hermesc": { "win32": "scripts/hermes-compiler/hermesc.exe" },
+    "hermesDecomp": {
+      "win32": "scripts/hermes-decomp/hermes-decomp.exe",
+      "linux": "scripts/hermes-decomp/linux/hermes-decomp",
+      "darwin": "scripts/hermes-decomp/macos/hermes-decomp"
+    }
+  },
+  "build": {
+    "reactNativeVersion": null,
+    "deps": "stub",
+    "withDeps": false,
+    "optimize": true,
+    "resetCache": false,
+    "archive": false,
+    "downloads": 4
+  },
+  "fingerprint": {
+    "id": "names",
+    "params": { "w": 3, "minNames": 4, "small": 10 }
+  },
+  "matcher": {
+    "id": "rare",
+    "params": { "rescue": 0.5 }
+  },
+  "index": null,
+  "ignore": [],
+  "tune": {
+    "truth": "truth.corrected.json",
+    "grid": null,
+    "search": "staged",
+    "level": "library",
+    "top": 10,
+    "diagnose": true,
+    "countUnindexed": false
+  }
+}
