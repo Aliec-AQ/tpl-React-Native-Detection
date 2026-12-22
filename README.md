@@ -163,6 +163,45 @@ it; without Docker, set `NODE_OPTIONS=--max-old-space-size=12288` yourself (`doc
 
 The evaluation scripts, the ground-truth files and the tests are not part of this repository.
 
+## Project structure
+
+```
+cli.mjs               entry point of the tpl-rn command
+tpl.config.json       settings
+Dockerfile            the Docker shell (with compose.yaml)
+docs/                 background notes and the Metro config report
+scripts/
+  hermes-compiler/    hermesc: JavaScript -> Hermes bytecode (Windows and Linux)
+  hermes-decomp/      hermes-decomp: Hermes bytecode -> JavaScript (Windows and Linux)
+src/
+  cli/                options, config, help, and one file or folder per command (commands/)
+  pipeline/           the order of the steps: library.mjs for add, app.mjs for detect
+  steps/              the steps themselves
+    install/          download a library from npm
+    bundle/           bundle it with Metro
+    hermes/           compile, decompile, split into modules, read the APK
+    select/           keep the modules that belong to the library
+    normalize/        turn decompiled code into comparable tokens
+    fingerprint/      tokens -> fingerprint (names.mjs)
+    matching/         index and matchers (assign.mjs, rare.mjs)
+  contract/           the data formats the steps share
+  truth/              ground-truth tools for expand-truth
+  utils/              shared helpers, terminal output, HTML report
+```
+
+Created when you use the tool, and not in git:
+
+```
+apks/                 your apps (/apks in the Docker shell)
+environment/          the React Native project that add bundles with
+packages/             libraries downloaded from npm
+output/               one folder per library, plus:
+  _fingerprints/      library fingerprints
+  _index/             the index that detect searches
+  _apks/              results and HTML report of each app
+  _tune/              tune results
+```
+
 ## More
 
 - [Background notes](docs/background.md): what Metro and Hermes do to library code
