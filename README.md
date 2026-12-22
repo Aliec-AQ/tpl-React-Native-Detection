@@ -169,7 +169,7 @@ The evaluation scripts, the ground-truth files and the tests are not part of thi
 cli.mjs               entry point of the tpl-rn command
 tpl.config.json       settings
 Dockerfile            the Docker shell (with compose.yaml)
-docs/                 background notes and the Metro config report
+docs/                 background notes, known limitations, Metro config report
 scripts/
   hermes-compiler/    hermesc: JavaScript -> Hermes bytecode (Windows and Linux)
   hermes-decomp/      hermes-decomp: Hermes bytecode -> JavaScript (Windows and Linux)
@@ -205,4 +205,5 @@ output/               one folder per library, plus:
 ## More
 
 - [Background notes](docs/background.md): what Metro and Hermes do to library code
+- [Known issues and limitations](docs/limitations.md): what the tool can't do, and how far to trust the scores
 - [Metro config report](docs/metro_config_report.md): how often apps change Metro's minifier settings
