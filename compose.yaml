@@ -1,0 +1,10 @@
+# docker compose run --rm tpl      opens a shell in this folder, on Linux
+services:
+  tpl:
+    build: .
+    image: tpl-rn
+    platform: linux/amd64 # the Hermes tools are x86_64 builds
+    init: true
+    volumes:
+      - .:/app
+      - ${TPL_APKS:-./apks}:/apks:ro # apps kept outside this folder: set TPL_APKS to their folder

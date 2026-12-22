@@ -2,10 +2,14 @@
   "output": "output",
   "jobs": null,
   "tools": {
-    "hermesc": { "win32": "scripts/hermes-compiler/hermesc.exe" },
+    "hermesc": {
+      "win32": "scripts/hermes-compiler/hermesc.exe",
+      "linux-x64": "scripts/hermes-compiler/hermesc"
+    },
     "hermesDecomp": {
       "win32": "scripts/hermes-decomp/hermes-decomp.exe",
       "linux": "scripts/hermes-decomp/linux/hermes-decomp",
+      "linux-x64": "scripts/hermes-decomp/hermes-decomp",
       "darwin": "scripts/hermes-decomp/macos/hermes-decomp"
     }
   },

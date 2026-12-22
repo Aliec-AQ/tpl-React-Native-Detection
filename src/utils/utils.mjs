@@ -41,7 +41,7 @@ export function subdirs(dir) {
 
 // Folders of the output directory that hold pipeline data, not libraries. Scoped packages are stored as
 // "_scope_name" (safeName turns "@scope/name" into that), so "starts with _" can NOT be used to tell them apart.
-export const INTERNAL_OUTPUT_DIRS = new Set(["_apks", "_fingerprints", "_index", "_tune"]);
+const INTERNAL_OUTPUT_DIRS = new Set(["_apks", "_fingerprints", "_index", "_tune"]);
 
 // The package folders of an output directory, scoped packages included.
 export const packageFolders = (output) => subdirs(output).filter((name) => !INTERNAL_OUTPUT_DIRS.has(name));
@@ -187,26 +187,43 @@ export async function mapLimit(items, limit, fn) {
   return results;
 }
 
-// Runs a stage unless its output already exists. A failed stage leaves no partial output.
-// timing: { kind, item } for the timing row (default: the current timingItem); quiet: no stage lines, for stages
-// that run concurrently (they would share one status line).
-export async function runStage(name, output, fn, { timing, quiet = false } = {}) {
-  if (fs.existsSync(output)) {
+// Outputs of the stages running right now. A stage's output counts as "done" once it exists, so when the run is
+// stopped (Ctrl+C) these are deleted: a half-written decompiled.js must not be taken as cached next time.
+const running = new Set();
+export const runningOutputs = () => [...running];
+export function removeRunningOutputs() {
+  const removed = [...running];
+  for (const output of removed) rm(output);
+  running.clear();
+  return removed;
+}
+
+// Runs a stage unless its marker (the first output) exists. A failed or interrupted stage leaves no partial output.
+// outputs: a path or a list of paths. timing: { kind, item } for the timing row; quiet: no stage lines, for
+// stages that run concurrently.
+export async function runStage(name, outputs, fn, { timing, quiet = false } = {}) {
+  const files = [outputs].flat();
+  if (fs.existsSync(files[0])) {
     if (!quiet) ui.stageCached(name);
     return;
   }
 
   if (!quiet) ui.stageStart(name);
   const started = performance.now();
+  for (const file of files) running.add(file);
+  const release = () => { for (const file of files) running.delete(file); };
   try {
     await fn();
-    if (!fs.existsSync(output)) fail(`Stage "${name}" did not produce ${output}`);
+    const missing = files.find((file) => !fs.existsSync(file));
+    if (missing) fail(`Stage "${name}" did not produce ${missing}`);
   } catch (error) {
-    rm(output);
+    release();
+    for (const file of files) rm(file);
     if (!quiet) ui.stageFail();
     recordTiming(name, performance.now() - started, false, timing);
     throw error;
   }
+  release();
   if (!quiet) ui.stageDone();
   recordTiming(name, performance.now() - started, true, timing);
 }

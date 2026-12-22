@@ -18,9 +18,17 @@
 //    library's part of the app (the app units any version of the library was assigned to).
 // 6. Filters, then explain-away: libraries claim the app features they matched, most evidence first, and a library
 //    whose evidence was already claimed by others is dropped (a look-alike found through another library's code).
+// 7. Module groups (groups.mjs, off by default). An app's modules are grouped by the dominator tree of its require
+//    graph: a group is a "front door" module plus everything reachable only through it, usually one package and
+//    its private dependencies. A library's group is the smallest one holding groupShare of its matched units, and
+//    its spread = group size / the library's module count. Two uses, both hypotheses to be checked with tune:
+//    a. maxSpread: a library whose matches are scattered over the app (spread above this) is a look-alike.
+//    b. depScore: a small dependency (memoize-one, base64-js) that fails the filters is still reported when its
+//       score is >= depScore and its code sits inside, or is imported from inside, the group of a library already
+//       reported (whose spread is <= depSpread, so the "parent" is a real package, not the whole app).
 //
 // Params (* = a pure filter: `filter` re-applies it to a result without matching again, which makes tune fast)
-//   idfBase, idfPower      shape of the IDF curve
+//   idfBase, idfPower      shape of the IDF curve (idfPower 0 = IDF off: every feature weighs 1)
 //   maxLibraryDf, stopFloor   stop-word limit (see 1)
 //   unitOverlap            share of a library unit's weight one app unit must contain (see 2)
 //   minScore*              lowest library score kept
@@ -31,16 +39,20 @@
 //                          names all have a twin package (@react-native-masked-view/masked-view and its old name)
 //   explainAway*           share of a library's evidence that must still be unclaimed (0 = off)
 //   explainOrder*          who claims first: "evidence" (most matched weight) or "score"
+//   groupShare             share of a library's matched units its group must hold (see 7)
+//   maxSpread*             drop a library whose spread is above this (0 = off)
+//   depScore*, depSpread*  dependency rescue (see 7b; depScore 0 = off, default 0.3)
 //   topVersions            versions listed per library
 
 import { versionOf, unitOf } from "./reverse-index.mjs";
 import { distinctLibraries, makeIdf, stopLimit } from "./weights.mjs";
+import { ROOT, moduleGraph } from "./groups.mjs";
 
 export default {
   id: "assign",
-  version: 4,
+  version: 6, // 6: depScore 0.3 by default
   prepareParams: ["idfBase", "idfPower", "maxLibraryDf", "stopFloor"],
-  filterParams: ["minScore", "minUnits", "minUnitFraction", "strongScore", "minUnique", "uniqueBypass", "explainAway", "explainOrder"],
+  filterParams: ["minScore", "minUnits", "minUnitFraction", "strongScore", "minUnique", "uniqueBypass", "explainAway", "explainOrder", "maxSpread", "depScore", "depSpread"],
   // Best values on the 46 tuning APKs (truth.corrected.json).
   defaults: {
     idfBase: 0.5,
@@ -56,6 +68,10 @@ export default {
     uniqueBypass: 0,
     explainAway: 0.3,
     explainOrder: "evidence",
+    groupShare: 0.8,
+    maxSpread: 0,
+    depScore: 0.3, // tune 2026-12-21, depth-2 truth: micro F1 69.7% -> 72.4%
+    depSpread: 4,
     topVersions: 5
   },
 
@@ -64,8 +80,7 @@ export default {
 
     return {
       filter(libraries, overrides = {}) {
-        const p = { ...params, ...overrides };
-        return explainAway(libraries.filter((lib) => passes(lib, p)), p.explainAway, p.explainOrder);
+        return select(libraries, { ...params, ...overrides });
       },
 
       prepare: (index) => prepareWeights(index, params, idf),
@@ -73,17 +88,80 @@ export default {
       match(query, index, weights) {
         const appUnits = query.records;
         const perVersion = assignUnits(appUnits, index, weights, params.unitOverlap);
+        const graph = query.modules?.length ? moduleGraph(query.modules) : null;
         const libraries = [];
         for (const library of index.libraries) {
           const result = describeLibrary(library, appUnits, perVersion, index, weights, idf, params.topVersions);
-          if (result && passes(result, params)) libraries.push(result);
+          if (!result) continue;
+          if (graph) addGroup(result, graph, params.groupShare);
+          libraries.push(result);
         }
         libraries.sort((a, b) => b.score - a.score);
-        return { libraries: explainAway(libraries, params.explainAway, params.explainOrder) };
+        return { libraries: select(libraries, params) };
       }
     };
   }
 };
+
+// Steps 6 and 7: filters, explain-away, then dependency rescue. `libraries` is sorted by score; so is the result.
+function select(libraries, p) {
+  const kept = explainAway(libraries.filter((lib) => passes(lib, p)), p.explainAway, p.explainOrder);
+  if (!(p.depScore > 0)) return kept;
+  const rescued = rescueDependencies(libraries.filter((lib) => !passes(lib, p)), kept, p);
+  return rescued.length ? [...kept, ...rescued].sort((a, b) => b.score - a.score) : kept;
+}
+
+// Step 7: the library's group. evidence.group = { root, size, spread } is saved; the graph and the app modules the
+// library matched are kept off the JSON (used by the filters only).
+function addGroup(result, graph, share) {
+  const counts = result.matchedModules;
+  const group = graph.groupOf(counts, share);
+  if (!group) return;
+  const libraryModules = Math.max(1, result.libraryModules);
+  result.evidence.group = { root: group.root, size: group.size, spread: group.size / libraryModules };
+  Object.defineProperty(result, "graph", { value: graph, enumerable: false });
+}
+
+// Step 7b. A candidate is rescued when its score is high enough and one of its matched app modules, or a module
+// importing it, is inside the group of a kept library (the "parent"). The rescued library must still own enough
+// of its evidence (explain-away against the kept ones).
+function rescueDependencies(candidates, kept, p) {
+  const parents = kept.filter((lib) => {
+    const g = lib.evidence?.group;
+    return lib.graph && g && g.root !== ROOT && g.spread <= p.depSpread;
+  });
+  if (parents.length === 0) return [];
+
+  const claimed = new Set();
+  for (const lib of kept) for (let i = 0; i < (lib.claims ?? []).length; i += 2) claimed.add(lib.claims[i]);
+
+  const rescued = [];
+  for (const lib of candidates) {
+    if (!lib.graph || lib.matchedUnits < 1 || lib.score < p.depScore) continue;
+    const modules = [...lib.matchedModules.keys()];
+    const inside = (root) => modules.some((m) => lib.graph.dominates(root, m) || lib.graph.importers(m).some((i) => lib.graph.dominates(root, i)));
+    const parent = parents.find((par) => par.name !== lib.name && inside(par.evidence.group.root));
+    if (!parent) continue;
+    if (p.explainAway > 0 && ownShare(lib, claimed) < p.explainAway) continue;
+    rescued.push(Object.defineProperties({ ...lib, evidence: { ...lib.evidence, signal: "dependency", parent: parent.name } }, {
+      claims: { value: lib.claims, enumerable: false },
+      graph: { value: lib.graph, enumerable: false },
+      matchedModules: { value: lib.matchedModules, enumerable: false }
+    }));
+  }
+  return rescued;
+}
+
+function ownShare(lib, claimed) {
+  const claims = lib.claims ?? [];
+  let total = 0;
+  let own = 0;
+  for (let i = 0; i < claims.length; i += 2) {
+    total += claims[i + 1];
+    if (!claimed.has(claims[i])) own += claims[i + 1];
+  }
+  return total > 0 ? own / total : 1;
+}
 
 // Feature and unit weights of the whole index, computed once per index.
 //   featureWeight      feature -> library IDF (stop-words left out)
@@ -112,7 +190,8 @@ function prepareWeights(index, { maxLibraryDf, stopFloor }, idf) {
   }
 
   const totalWeight = unitTotals.map((units) => units.reduce((a, b) => a + b, 0));
-  return { featureWeight, unitTotals, totalWeight, totalVersionWeight };
+  const moduleCount = index.versions.map((v) => new Set((v.refs ?? []).map((ref) => String(ref).split("#")[0])).size);
+  return { featureWeight, unitTotals, totalWeight, totalVersionWeight, moduleCount };
 }
 
 // libraryId -> Set(versionId), for the postings of one feature.
@@ -185,7 +264,8 @@ function describeLibrary(library, appUnits, perVersion, index, weights, idf, top
 
   rankVersions(versions, library, libraryAppUnits, appUnits, perVersion, index, weights, idf);
   const { claims, unique } = evidenceOf(library, libraryAppUnits, appUnits, index, weights);
-  const bestModules = new Set([...perVersion.get(best.id).appUnits].map((a) => appUnits[a].module));
+  const matchedModules = new Map(); // app module -> units of the best version matched there
+  for (const a of perVersion.get(best.id).appUnits) matchedModules.set(appUnits[a].module, (matchedModules.get(appUnits[a].module) ?? 0) + 1);
 
   const result = {
     name: library.name,
@@ -197,14 +277,18 @@ function describeLibrary(library, appUnits, perVersion, index, weights, idf, top
     versions: versions.slice(0, topVersions).map(({ version, score, matchedUnits, units }) => ({ version, score, matchedUnits, units })),
     evidence: {
       appUnits: libraryAppUnits.size,
-      appModules: bestModules.size,
+      appModules: matchedModules.size,
       candidateVersions: versions.length,
       bestCoverageVersion: best.version,
       versionMargin: versions.length > 1 ? versions[0].score - versions[1].score : null
     }
   };
   // Used by explain-away only; kept out of the saved JSON.
-  Object.defineProperty(result, "claims", { value: claims, enumerable: false });
+  Object.defineProperties(result, {
+    claims: { value: claims, enumerable: false },
+    matchedModules: { value: matchedModules, enumerable: false },
+    libraryModules: { value: weights.moduleCount?.[best.id] ?? 0, enumerable: false }
+  });
   return result;
 }
 
@@ -278,6 +362,7 @@ function passes(lib, p) {
   if (lib.matchedUnits < 1 || lib.score < p.minScore) return false;
   const uniqueEnough = (lib.unique ?? Infinity) >= p.minUnique || (p.uniqueBypass > 0 && lib.score >= p.uniqueBypass);
   if (!uniqueEnough) return false;
+  if (p.maxSpread > 0 && lib.evidence?.group && lib.evidence.group.spread > p.maxSpread) return false;
   return lib.score >= p.strongScore || (lib.matchedUnits >= p.minUnits && lib.matchedUnits / lib.units >= p.minUnitFraction);
 }
 

@@ -4,10 +4,15 @@ import { fail, readText } from "../../utils/utils.mjs";
 import { normalizeFiles } from "./pool.mjs";
 
 const MODULE_FILE = /^module_(\d+)\.js$/;
-const MODULE_IMPORT = /from "module_(\d+)"/g; // how decompiled Metro modules import each other
+// How decompiled Metro modules import each other. The decompiler writes three forms:
+//   import x from "module_12";            an unnamed module
+//   import x from "react" /* 114 */;      a module it could name: the id is only in the comment
+//   require("module_170")                 a require call it kept as is
+// Only reading the first form missed about 60% of the edges (checked on 4 apps, 2026-12-21).
+const MODULE_IMPORT = /from "module_(\d+)"|from "[^"\n]*" \/\* (\d+) \*\/|require\("module_(\d+)"\)/g;
 
 // Units of one normalized module: the top level first, then the functions in normalizer order.
-export function unitsOfModule(moduleId, { topLevel, functions }) {
+function unitsOfModule(moduleId, { topLevel, functions }) {
   const units = [{ id: `${moduleId}#top`, module: moduleId, kind: "top", ordinal: 0, tokens: topLevel }];
   functions.forEach((tokens, i) => {
     units.push({ id: `${moduleId}#f${i + 1}`, module: moduleId, kind: "fn", ordinal: i + 1, tokens });
@@ -16,7 +21,7 @@ export function unitsOfModule(moduleId, { topLevel, functions }) {
 }
 
 export function importedModuleIds(text) {
-  return [...new Set([...text.matchAll(MODULE_IMPORT)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+  return [...new Set([...text.matchAll(MODULE_IMPORT)].map((m) => Number(m[1] ?? m[2] ?? m[3])))].sort((a, b) => a - b);
 }
 
 // Normalizes every module_<id>.js of a library/ or modules/ folder.

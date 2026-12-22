@@ -7,16 +7,13 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { archiveAndPruneOutput, execute, fail, isFile, mapLimit, mkdir, readText, rm, runStage, writeJson } from "../../../utils/utils.mjs";
+import { archiveAndPruneOutput, execute, isFile, mapLimit, mkdir, readText, rm, writeJson } from "../../../utils/utils.mjs";
 import * as ui from "../../../utils/ui.mjs";
 import { recordTiming, timingItem } from "../../../utils/timing.mjs";
 import { resolveVersion, installPackage } from "../../../steps/install/index.mjs";
 import { bundleMany, initializeEnvironment } from "../../../steps/bundle/index.mjs";
-import { compileHermesAsync, decompileHermesAsync, splitDecompiled } from "../../../steps/hermes/index.mjs";
-import { selectLibraryModules } from "../../../steps/select/index.mjs";
-import { fingerprinterFromOptions, fingerprintToFile } from "../../../steps/fingerprint/index.mjs";
-import { describeScheme, schemeKey } from "../../../contract/contract.mjs";
-import { buildContext, cleanFrom } from "./context.mjs";
+import { fingerprinterFromOptions } from "../../../steps/fingerprint/index.mjs";
+import { LIBRARY, libraryJob } from "../../../pipeline/library.mjs";
 import { checkName, readPackageList } from "./packages.mjs";
 import { requireTool } from "../../config.mjs";
 
@@ -46,15 +43,15 @@ export async function runAdd(options) {
     item.cause = error;
   };
 
-  await installAll(items, options, rnVersion, single, failItem);
+  const fingerprinter = fingerprinterFromOptions(options);
+  await installAll(items, options, rnVersion, fingerprinter, single, failItem);
   await bundleAll(items, single, failItem);
 
   const toProcess = items.filter((i) => i.status === "installed");
   const parallel = single ? 1 : Math.max(1, options.parallel ?? 1);
   if (parallel > 1 && toProcess.length > 1) {
     // several at once: no per-stage lines (they would share one status line), one result line per library
-    ui.stageStart(`process x${parallel}`);
-    let finished = 0;
+    ui.liveStart(`process x${parallel}`, { total: toProcess.length, unit: "libraries" });
     await mapLimit(toProcess, parallel, async (item) => {
       const { ctx } = item;
       const id = `${ctx.packageName}@${ctx.version}`;
@@ -63,32 +60,38 @@ export async function runAdd(options) {
         item.status = "done";
       } catch (error) {
         failItem(item, error);
-        ui.raw(`  x ${id}: ${item.error}`);
+        ui.failed(`${id}: ${item.error}`);
       }
-      ui.progress(++finished, toProcess.length, "libraries");
+      ui.liveStep();
     });
-    ui.stageDone();
+    ui.liveEnd(liveSummary(toProcess));
   } else {
-    for (const item of toProcess) {
-      const { ctx } = item;
-      if (!single) ui.title(`${ctx.packageName}@${ctx.version}`);
-      if (ctx.stubbedDeps?.length) ui.note(`dependencies stubbed, not installed: ${ctx.stubbedDeps.join(", ")}`);
-      timingItem("library", `${ctx.packageName}@${ctx.version}`);
-      try {
-        await processLibrary(ctx);
-        item.status = "done";
-      } catch (error) {
-        failItem(item, error);
-        if (single) throw error;
-        ui.error(`${ctx.packageName}@${ctx.version}: ${item.error}`);
+    if (!single) ui.liveStart("process", { total: toProcess.length, unit: "libraries" });
+    try {
+      for (const item of toProcess) {
+        const { ctx } = item;
+        if (!single) ui.title(`${ctx.packageName}@${ctx.version}`);
+        if (ctx.stubbedDeps?.length) ui.note(`dependencies stubbed, not installed: ${ctx.stubbedDeps.join(", ")}`);
+        timingItem("library", `${ctx.packageName}@${ctx.version}`);
+        try {
+          await processLibrary(ctx);
+          item.status = "done";
+        } catch (error) {
+          failItem(item, error);
+          if (single) throw error;
+          ui.error(`${ctx.packageName}@${ctx.version}: ${item.error}`);
+        }
+        ui.liveStep();
       }
+    } finally {
+      ui.liveEnd(liveSummary(toProcess));
     }
   }
 
   summarize(items, single, started);
 }
 
-async function installAll(items, options, rnVersion, single, failItem) {
+async function installAll(items, options, rnVersion, fingerprinter, single, failItem) {
   ui.stageStart("install");
   let finished = 0;
 
@@ -97,12 +100,12 @@ async function installAll(items, options, rnVersion, single, failItem) {
     let installed = false;
     try {
       item.version = await resolveVersion(item.name, item.requested);
-      const ctx = buildContext(options, item.name, item.version);
+      const ctx = libraryJob(options, item.name, item.version, fingerprinter);
       ctx.rnVersion = rnVersion;
       item.ctx = ctx;
 
       if (options.from) {
-        cleanFrom(options.from, ctx);
+        LIBRARY.clean(ctx, options.from);
       } else if (isFile(ctx.files.libraryJson) || isFile(ctx.archiveFile)) {
         // already built; archiving removes the folder but keeps the .tar.gz
         item.status = "skipped";
@@ -111,7 +114,7 @@ async function installAll(items, options, rnVersion, single, failItem) {
       }
 
       mkdir(ctx.dir);
-      if (!isFile(path.join(ctx.installedPackage, "package.json"))) { installed = true; await installPackage(ctx); }
+      if (!isFile(ctx.files.installedManifest)) { installed = true; await installPackage(ctx); }
       item.status = "installed";
     } catch (error) {
       failItem(item, error);
@@ -166,6 +169,11 @@ async function bundleAll(items, single, failItem) {
   ui.stageDone();
 }
 
+function liveSummary(items) {
+  const failures = items.filter((item) => item.status === "failed").length;
+  return { ok: failures === 0, extra: failures ? `${failures} failed` : "" };
+}
+
 function summarize(items, single, started) {
   const count = (status) => items.filter((item) => item.status === status).length;
   const failed = items.filter((item) => item.status === "failed");
@@ -188,34 +196,17 @@ function summarize(items, single, started) {
   if (failed.length) process.exitCode = 1;
 }
 
-// Everything after the bundle: hbc, decompile, split, select, fingerprint, then metadata and the summary.
+// The per-library stages (hbc to fingerprint), then metadata and the summary.
 // stage: { quiet, timing } for runStage when libraries run concurrently.
 async function processLibrary(ctx, stage = {}) {
   const { options, version, rnVersion } = ctx;
   const quiet = Boolean(stage.quiet);
-
-  // build.hermesTimeoutMin caps hbc + decompile together (huge build tools such as typescript take 30+ min)
-  const capMs = (options.hermesTimeoutMin ?? 0) * 60e3;
-  const deadline = capMs ? Date.now() + capMs : 0;
-  const left = () => (deadline ? Math.max(1, deadline - Date.now()) : 0);
-  await runStage("hbc", ctx.files.hbc, () => compileHermesAsync(options, ctx.files.bundle, ctx.files.hbc, left()), stage);
-  await runStage("decompile", ctx.files.decompiled, () => decompileHermesAsync(options.hermesDecomp, ctx.files.hbc, ctx.files.decompiled, left()), stage);
-  await runStage("split", ctx.files.modulesIndex, () =>
-    splitDecompiled(ctx.files.decompiled, ctx.files.modulesDir, ctx.files.modulesIndex), stage
-  );
-  await runStage("select", ctx.files.libraryJson, () => selectLibraryModules(ctx), stage);
-
-  const fingerprinter = fingerprinterFromOptions(options);
-  const fingerprintFile = path.join(ctx.files.fingerprintsDir, `${schemeKey(describeScheme(fingerprinter))}.json`);
-  await runStage("fingerprint", fingerprintFile, () =>
-    fingerprintToFile(ctx.files.libraryDir, fingerprintFile, fingerprinter, {
-      jobs: options.jobs,
-      source: { kind: "library", name: ctx.packageName, version }
-    }), stage
-  );
+  const capMs = (options.hermesTimeoutMin ?? 0) * 60e3; // caps hbc + decompile (huge build tools take 30+ min)
+  ctx.deadline = capMs ? Date.now() + capMs : 0;
+  await LIBRARY.run(ctx, stage);
 
   const library = JSON.parse(readText(ctx.files.libraryJson));
-  const manifest = JSON.parse(readText(path.join(ctx.installedPackage, "package.json")));
+  const manifest = JSON.parse(readText(ctx.files.installedManifest));
 
   writeJson(ctx.files.metadata, {
     package: ctx.packageName,
@@ -247,7 +238,7 @@ async function processLibrary(ctx, stage = {}) {
   }
 
   if (quiet) {
-    ui.raw(`  ok ${ctx.packageName}@${version}  modules ${library.modules.length}/${library.totalModules}`);
+    ui.raw(`  ${ctx.packageName}@${version}  modules ${library.modules.length}/${library.totalModules}`);
     return;
   }
   ui.done(`${ctx.packageName}@${version}`);

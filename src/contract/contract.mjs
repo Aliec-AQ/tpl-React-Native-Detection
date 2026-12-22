@@ -1,5 +1,6 @@
 // The shapes the pieces of TPL detection use to talk to each other. A new fingerprinter or matcher is one
-// file plus one `register` line; nothing else has to know about it.
+// file plus one `register` line; nothing else has to know about it. How pipeline stages hand files to each
+// other is in pipeline.mjs; the add and detect pipelines are in src/pipeline/.
 //
 //   modules (src/normalize)   canonical tokens per function
 //     | units.mjs
@@ -64,7 +65,7 @@ export const SCHEMA = Object.freeze({
   match: "tpl-match/1"
 });
 
-export const GRANULARITIES = ["unit", "module"];
+const GRANULARITIES = ["unit", "module"];
 
 export function describeScheme(fingerprinter) {
   return {

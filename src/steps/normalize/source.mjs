@@ -18,7 +18,7 @@ export const NORMALIZER_VERSION = 7; // 5: modules that need repairDecompilerOut
 // Babel plugin sets, tried in order. Plain JavaScript first; the others only run for a module the earlier
 // ones rejected ("This experimental syntax requires enabling one of the following parser plugin(s): ...").
 // "flow" and "typescript" can't be enabled together.
-export const PARSER_PLUGIN_SETS = [[], ["jsx"], ["flow", "jsx"], ["typescript"], ["typescript", "jsx"]];
+const PARSER_PLUGIN_SETS = [[], ["jsx"], ["flow", "jsx"], ["typescript"], ["typescript", "jsx"]];
 
 // Decompiled code isn't always valid, so the parser is tolerant: it recovers from errors and accepts
 // return / await / super / import / export anywhere. For each plugin set it tries "module", then "script".
@@ -130,7 +130,7 @@ export function repairGetTags(text) {
 const KEYED_FRAGMENT = /<\s+[A-Za-z_$][\w$-]*=(?=[{"'])/;
 const JSX_TAG = /<\s+([A-Za-z_$][\w$-]*)=(?=[{"'])|<>|<\/>|<\/[A-Za-z_$][\w$.:-]*>|<[A-Za-z_$][\w$.:-]*|\/>/g;
 
-export function repairKeyedFragments(text) {
+function repairKeyedFragments(text) {
   if (!KEYED_FRAGMENT.test(text)) return text;
 
   return text
@@ -182,7 +182,7 @@ function tokenizeScope(statements, header, nestedFunctions) {
   return tokens;
 }
 
-export function canonicalUnits(ast) {
+function canonicalUnits(ast) {
   // Tokenizing a scope finds its nested functions; they are queued at the end of `scopes`, so the loop
   // reaches them later.
   const scopes = [{ statements: unwrapModuleSyntax(ast.program.body), header: null }];

@@ -11,7 +11,7 @@
 - [Projects using each option](#projects-using-each-option)
 - [Security and obfuscation recap](#security-and-obfuscation-recap)
 - [External minifiers and obfuscators](#external-minifiers-and-obfuscators)
-- [TL:DR](#tldr)
+- [TL;DR](#tldr)
 
 ## Scope
 
@@ -177,12 +177,12 @@ The explicit obfuscation packages were:
 
 These counts represent repositories containing the package in the extracted dependency data. They are separate from the Metro configuration counts above, and a repository may contain more than one package.
 
-## TL:DR
+## TL;DR
 
 
 - 34% of the analyzed repositories (17,578 out of 51,407) contain a Metro configuration file. Because Metro uses the default configuration when no configuration file is present, we can assume the remaining 66% of repositories are still using Metro with the default minifier settings.
 
-- 69 configuration files found, contain the explicit `minifierConfig` term, 47 contain `compress`, and 35 contain `mangle`. So **0.13%** of the analyzed repositories or **0.36%** of the config files contain a Metro configuration that explicitly updates minifier settings.
+- 69 configuration files contain the explicit `minifierConfig` term, 47 contain `compress`, and 35 contain `mangle`. So **0.13%** of the analyzed repositories or **0.36%** of the config files contain a Metro configuration that explicitly updates minifier settings.
 
 - The most common minifier-related configuration changes are:
 
@@ -192,7 +192,7 @@ These counts represent repositories containing the package in the extracted depe
   - `keep_fnames: false` in 28 projects
   - `toplevel: true` in 13 projects
 
-- 31 projects uses more mangling-related settings than the default configuration, so **0.06%** of the analyzed repositories or **0.16%** of the config files attempt to mangle their code more than the default configuration.
+- 31 projects use more mangling-related settings than the default configuration, so **0.06%** of the analyzed repositories or **0.16%** of the config files attempt to mangle their code more than the default configuration.
 
-- 380 projects had an external minifier so **0.73%** of the analyzed repositories. With the most common external minifiers being `esbuild`, `uglyfy-js`, and an external implementation of `terser`(the default Metro minifier).
+- 380 projects had an external minifier so **0.74%** of the analyzed repositories. With the most common external minifiers being `esbuild`, `uglify-js`, and an external implementation of `terser` (the default Metro minifier).
 - 7 projects had an external obfuscator so **0.01%** of the analyzed repositories.

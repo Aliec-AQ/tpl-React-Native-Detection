@@ -10,3 +10,4 @@ export const CACHE = path.join(ROOT, ".cache", "tarballs");
 export const STAGES = ["install", "bundle", "hbc", "decompile", "split", "select", "fingerprint"];
 export const DETECT_STAGES = ["extract", "decompile", "split", "fingerprint"];
 export const DEPS_MODES = ["stub", "install"];
+export const HEAP_MB = 12288; // tune and index on the full output folder run out of memory below this

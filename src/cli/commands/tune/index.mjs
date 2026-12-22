@@ -18,7 +18,8 @@ import { matchers, runMatcher, ReverseIndex } from "../../../steps/matching/inde
 import { describeScheme } from "../../../contract/contract.mjs";
 import { fail, packageFolders, readText, safeName, subdirs } from "../../../utils/utils.mjs";
 import * as ui from "../../../utils/ui.mjs";
-import { aggregate, errorRows, errorsToCsv, expandGrid, parseTruth, scoreApp, versionCoverage } from "./evaluate.mjs";
+import { diagnose, tuneReportHtml, writeReport } from "../../../utils/html-report.mjs";
+import { aggregate, errorRows, errorsToCsv, expandGrid, parseTruth, scoreApp, truthLibraryNames, versionCoverage } from "./evaluate.mjs";
 
 // Built-in grids per module id, used when the grid file has no section for it.
 const DEFAULT_GRIDS = {
@@ -34,26 +35,33 @@ const DEFAULT_GRIDS = {
 const pct = (x) => (x === null ? "-" : `${(x * 100).toFixed(1)}%`);
 const pick = (obj, keep) => Object.fromEntries(Object.entries(obj).filter(([k]) => keep(k)));
 
-async function loadLibraries(options) {
+// keep(name): libraries to load (tune.indexScope "truth" leaves out every package the truth does not name).
+async function loadLibraries(options, keep = () => true) {
   const libraries = [];
+  let skipped = 0;
+  ui.liveStart("normalize libraries", { unit: "libraries" });
   for (const pkg of packageFolders(options.output)) {
     for (const version of subdirs(path.join(options.output, pkg))) {
       const dir = path.join(options.output, pkg, version);
       const json = path.join(dir, "library.json");
       if (!fs.existsSync(json) || !fs.existsSync(path.join(dir, "library"))) continue;
       const meta = JSON.parse(readText(json));
+      if (!keep(meta.package)) { skipped++; continue; }
       ui.stageStart(`normalize ${meta.package}@${meta.version}`);
       const { modules } = await loadModules(path.join(dir, "library"), options.jobs);
       ui.stageDone();
       libraries.push({ name: meta.package, version: meta.version, modules });
+      ui.liveStep();
     }
   }
-  return libraries;
+  ui.liveEnd();
+  return { libraries, skipped };
 }
 
 async function loadApps(options, truth) {
   const apps = [];
   const root = path.join(options.output, "_apks");
+  ui.liveStart("normalize apps", { unit: "apps" });
   for (const dirName of subdirs(root)) {
     const key = [...truth.keys()].find((k) => dirName === safeName(k) || dirName.startsWith(`${safeName(k)}-`));
     const modulesDir = path.join(root, dirName, "modules");
@@ -62,31 +70,21 @@ async function loadApps(options, truth) {
     const { modules } = await loadModules(modulesDir, options.jobs);
     ui.stageDone();
     apps.push({ key, modules });
+    ui.liveStep();
   }
+  ui.liveEnd();
   return apps;
 }
 
 function printDiagnosis(perApp) {
-  const offenders = new Map();
-  const missed = new Map();
-  for (const app of perApp) {
-    for (const lib of app.falsePositives) {
-      const o = offenders.get(lib.name) ?? { apps: 0, score: 0, fraction: 0 };
-      o.apps++;
-      o.score += lib.score;
-      o.fraction += lib.matchedUnits / lib.units;
-      offenders.set(lib.name, o);
-    }
-    for (const name of app.missed) missed.set(name, (missed.get(name) ?? 0) + 1);
-  }
-
-  console.log("  most frequent false positives (library: apps, mean score, mean matched-unit fraction)");
-  [...offenders].sort((a, b) => b[1].apps - a[1].apps).slice(0, 15).forEach(([name, o]) =>
-    console.log(`    ${name.padEnd(40)} ${String(o.apps).padStart(4)}  ${pct(o.score / o.apps).padStart(6)}  ${pct(o.fraction / o.apps).padStart(6)}`));
-  console.log("\n  most frequently missed (library: apps)");
-  [...missed].sort((a, b) => b[1] - a[1]).slice(0, 15).forEach(([name, n]) =>
-    console.log(`    ${name.padEnd(40)} ${String(n).padStart(4)}`));
-  console.log();
+  const { falsePositives, missed } = diagnose(perApp);
+  ui.heading("most frequent false positives", "apps, mean score, mean matched-unit fraction");
+  ui.table([{ header: "library" }, { header: "apps", align: "right" }, { header: "score", align: "right" }, { header: "units", align: "right" }],
+    falsePositives.slice(0, 15).map((o) => [o.name, String(o.apps), pct(o.score), pct(o.fraction)]));
+  ui.heading("most frequently missed", "apps");
+  ui.table([{ header: "library" }, { header: "apps", align: "right" }],
+    missed.slice(0, 15).map((m) => [m.name, String(m.apps)]));
+  ui.line();
 }
 
 export async function runTune(options) {
@@ -98,7 +96,8 @@ export async function runTune(options) {
   const level = options.level;
 
   ui.title("tune", `${options.fingerprint} + ${options.matcher}, ${level} level`);
-  const libraries = await loadLibraries(options);
+  const scopeNames = options.indexScope === "truth" ? truthLibraryNames(truth, options.ignore) : null;
+  const { libraries, skipped } = await loadLibraries(options, scopeNames ? (name) => scopeNames.has(name) : undefined);
   if (libraries.length === 0) fail("No library with a library/ folder in the output directory (archived ones cannot be tuned).");
   const apps = await loadApps(options, truth);
   if (apps.length === 0) fail("No app in <output>/_apks matches a key of the truth file. Run `detect` on the APKs first.");
@@ -118,6 +117,7 @@ export async function runTune(options) {
   }));
 
   ui.kv("libraries", `${libraries.length} version(s) of ${indexed.size} package(s)`);
+  if (scopeNames) ui.kv("index scope", `truth only: ${skipped} version(s) of packages the truth does not name left out (closed world, scores optimistic)`);
   ui.kv("apps", `${apps.length}`);
   ui.kv("truth", `${[...truths.values()].reduce((n, t) => n + t.size, 0)} entries (${leftOut} left out: not in the index or ignored)`);
   if (ignore.size) ui.kv("ignored", `${[...ignore].join(", ")} (never counted as found or missed)`);
@@ -154,6 +154,7 @@ export async function runTune(options) {
     const queries = apps.map((app) => ({
       key: app.key,
       source: { kind: "app", apk: app.key },
+      modules: app.modules.map(({ id, imports }) => ({ id, imports })), // the require graph, for assign's module groups
       records: fingerprintModules(app.modules, fingerprinter)
     }));
     cache = { key, index, queries };
@@ -203,11 +204,11 @@ export async function runTune(options) {
   const tick = (fn) => {
     const value = fn();
     runs++;
-    if (runs === 1 || runs % 10 === 0 || runs === heavyRuns) {
-      const perRun = (Date.now() - started) / runs / 1000;
-      const eta = Math.round((perRun * (heavyRuns - runs)) / 60);
-      console.log(`  run ${runs}/${heavyRuns}  ${perRun.toFixed(1)} s/run  ETA ${eta >= 90 ? `${(eta / 60).toFixed(1)} h` : `${eta} min`}`);
-    }
+    const perRun = (Date.now() - started) / runs / 1000;
+    const eta = Math.round((perRun * (heavyRuns - runs)) / 60);
+    const rate = `${perRun.toFixed(1)} s/run  ETA ${eta >= 90 ? `${(eta / 60).toFixed(1)} h` : `${eta} min`}`;
+    if (ui.isInPlace()) ui.progress(runs, heavyRuns, `runs  ${rate}`); // updates the running line in place
+    else if (runs === 1 || runs % 10 === 0 || runs === heavyRuns) console.log(`  run ${runs}/${heavyRuns}  ${rate}`);
     return value;
   };
 
@@ -240,15 +241,35 @@ export async function runTune(options) {
   const baseline = single({}, {});
   const winner = single(bestFp, bestMatch);
 
-  console.log(`\n  ${"micro F1".padEnd(9)} ${"prec".padEnd(7)} ${"recall".padEnd(7)} ${"macro F1".padEnd(9)} ${"ver acc".padEnd(8)} configuration`);
-  for (const row of rows.slice(0, options.top)) {
-    console.log(`  ${pct(row.microF1).padEnd(9)} ${pct(row.precision).padEnd(7)} ${pct(row.recall).padEnd(7)} ${pct(row.macroF1).padEnd(9)} ${pct(row.versionAccuracy).padEnd(8)} ${JSON.stringify(row.fingerprint)} ${JSON.stringify(row.matcher)}`);
-  }
-  const summary = (r) => `micro F1 ${pct(r.microF1)} (precision ${pct(r.precision)}, recall ${pct(r.recall)}, macro ${pct(r.macroF1)})`;
-  console.log(`\n  defaults: ${summary(baseline)}`);
-  console.log(`  best:     ${summary(winner)}`);
+  ui.heading(`top ${Math.min(options.top, rows.length)} of ${rows.length} configurations`, "sorted by micro F1");
+  ui.table([
+    { header: "micro F1", align: "right" },
+    { header: "prec", align: "right" },
+    { header: "recall", align: "right" },
+    { header: "macro F1", align: "right" },
+    { header: "ver acc", align: "right" },
+    { header: "configuration" }
+  ], rows.slice(0, options.top).map((row) => [
+    pct(row.microF1), pct(row.precision), pct(row.recall), pct(row.macroF1), pct(row.versionAccuracy),
+    `${JSON.stringify(row.fingerprint)} ${JSON.stringify(row.matcher)}`
+  ]), { highlight: 0 });
+
+  ui.heading("defaults vs best");
+  const delta = (a, b) => (a === null || b === null ? "-" : `${a - b >= 0 ? "+" : ""}${((a - b) * 100).toFixed(1)}`);
+  ui.table([
+    { header: "" },
+    { header: "micro F1", align: "right" },
+    { header: "prec", align: "right" },
+    { header: "recall", align: "right" },
+    { header: "macro F1", align: "right" }
+  ], [
+    ["defaults", pct(baseline.microF1), pct(baseline.precision), pct(baseline.recall), pct(baseline.macroF1)],
+    ["best", pct(winner.microF1), pct(winner.precision), pct(winner.recall), pct(winner.macroF1)],
+    ["change (pts)", ...["microF1", "precision", "recall", "macroF1"].map((k) => delta(winner[k], baseline[k]))]
+  ], { highlight: 1 });
   const snippet = JSON.stringify({ fingerprint: { params: bestFp }, matcher: { params: bestMatch } }, null, 2);
-  console.log(`\n  best parameters, for the config file:\n${snippet.replace(/^/gm, "  ")}\n`);
+  ui.heading("best parameters, for the config file");
+  ui.line(`${snippet.replace(/^/gm, "    ")}\n`);
 
   if (options.diagnose) printDiagnosis(winner.perApp);
 
@@ -262,5 +283,16 @@ export async function runTune(options) {
   const file = path.join(outDir, `${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
   fs.writeFileSync(file, JSON.stringify({ level, search: options.search, baseline: { ...baseline, perApp: undefined }, rows }, null, 2));
   ui.kv("all runs", file);
+  if (!options.noHtml) {
+    const html = tuneReportHtml({
+      run: {
+        fingerprint: options.fingerprint, matcher: options.matcher, level, search: options.search,
+        libraries: libraries.length, packages: indexed.size, apps: apps.length, indexScope: options.indexScope, skipped,
+        truthEntries: [...truths.values()].reduce((n, t) => n + t.size, 0), leftOut, ignore: [...ignore]
+      },
+      baseline, winner, rows, best: { fingerprint: bestFp, matcher: bestMatch }, top: options.top
+    });
+    ui.kv("report", writeReport(options.html ?? file.replace(/\.json$/, ".html"), html));
+  }
   ui.kv("errors", `${errorsFile} (one row per false positive / false negative of the best parameters, with the app)`);
 }

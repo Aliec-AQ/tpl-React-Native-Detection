@@ -23,7 +23,7 @@ import assign from "./assign.mjs";
 
 export default {
   id: "rare",
-  version: 2,
+  version: 4, // 3: assign 5 (module groups); 4: assign 6 (dependency rescue on)
   prepareParams: ["rareDf", "rescue", ...assign.prepareParams], // in rescue mode the state holds assign's too
   filterParams: [], // rescue mixes two matchers: tune matches again instead of filtering
   defaults: {

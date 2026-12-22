@@ -7,8 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import { DEPS_MODES, ROOT } from "../utils/constants.mjs";
 import { fail } from "../utils/utils.mjs";
+import { didYouMean } from "../utils/suggest.mjs";
 
-export const DEFAULT_CONFIG_FILE = path.join(ROOT, "tpl.config.json");
+const DEFAULT_CONFIG_FILE = path.join(ROOT, "tpl.config.json");
 
 const DEFAULTS = {
   output: "output",
@@ -46,7 +47,8 @@ const DEFAULTS = {
     level: "library",
     top: 10,
     diagnose: false,
-    countUnindexed: false
+    countUnindexed: false,
+    indexScope: "all" // "truth": index only the libraries the truth names (closed world, as in the early experiments)
   }
 };
 
@@ -57,7 +59,10 @@ function merge(defaults, given, where) {
   const merged = { ...defaults };
   for (const [key, value] of Object.entries(given)) {
     const name = where ? `${where}.${key}` : key;
-    if (!(key in defaults)) fail(`Config: unknown setting "${name}".`);
+    if (!(key in defaults)) {
+      const near = didYouMean(key, Object.keys(defaults), (c) => `"${where ? `${where}.${c}` : c}"`);
+      fail(`Config: unknown setting "${name}".${near}`);
+    }
     const leaf = key === "params" || where === "tools"; // replaced whole, not merged key by key
     merged[key] = isObject(defaults[key]) && !leaf ? merge(defaults[key], value, name) : value;
   }
@@ -202,6 +207,7 @@ export function loadConfig(file) {
   check.integer(tune.top, "tune.top", 1);
   check.boolean(tune.diagnose, "tune.diagnose");
   check.boolean(tune.countUnindexed, "tune.countUnindexed");
+  check.oneOf(tune.indexScope, "tune.indexScope", ["all", "truth"]);
 
   if (build.withDeps && build.deps === "stub") fail('Config: build.withDeps needs build.deps "install".');
 
@@ -234,6 +240,7 @@ export function loadConfig(file) {
     level: tune.level,
     top: tune.top,
     diagnose: tune.diagnose,
-    countUnindexed: tune.countUnindexed
+    countUnindexed: tune.countUnindexed,
+    indexScope: tune.indexScope
   };
 }

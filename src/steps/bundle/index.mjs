@@ -22,7 +22,7 @@ const ENTRIES = path.join(ENV, "rnfp-entries");
 const TAIL = 2000;
 
 // The X in Metro's "Unable to resolve module X from ..." error, or null.
-export function unresolvedModule(output) {
+function unresolvedModule(output) {
   return UNRESOLVED.exec(output ?? "")?.[1] ?? null;
 }
 

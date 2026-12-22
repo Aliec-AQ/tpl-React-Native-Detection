@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fail, mkdir, rm } from "../../utils/utils.mjs";
-import { SCHEMA, describeScheme } from "../../contract/contract.mjs";
+import { SCHEMA, describeScheme, schemeKey } from "../../contract/contract.mjs";
 import { loadModules } from "../normalize/index.mjs";
 import * as ui from "../../utils/ui.mjs";
 
@@ -45,7 +45,7 @@ export function fingerprintModules(modules, fingerprinter) {
 
 // Normalizes and fingerprints every module of a directory. `source` says whose modules they are.
 // Gives { data, failed }: the FingerprintFile and the modules that could not be normalized.
-export async function fingerprintDirectory(directory, fingerprinter, { jobs, source }) {
+async function fingerprintDirectory(directory, fingerprinter, { jobs, source }) {
   const { modules, failed } = await loadModules(directory, jobs);
 
   const records = fingerprintModules(modules, fingerprinter);
@@ -93,7 +93,7 @@ function reportFailures(failed, file) {
   }
 }
 
-export function writeFingerprintFile(file, data) {
+function writeFingerprintFile(file, data) {
   mkdir(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify(data)); // compact: these files are big
 }
@@ -116,4 +116,11 @@ export async function fingerprintToFile(directory, file, fingerprinter, options)
   reportFailures(failed, file);
   ui.note(`${data.stats.records} unit(s), ${data.stats.features} distinct feature(s)`);
   return data;
+}
+
+// Problems with a FingerprintFile written for `fingerprinter` (the fingerprint stage's check).
+export function checkFingerprintData(data, fingerprinter) {
+  if (data?.schema !== SCHEMA.fingerprints) return [`schema must be ${SCHEMA.fingerprints}`];
+  if (schemeKey(data.scheme) !== schemeKey(describeScheme(fingerprinter))) return ["written for another fingerprint scheme"];
+  return Array.isArray(data.records) ? [] : ["records must be a list"];
 }

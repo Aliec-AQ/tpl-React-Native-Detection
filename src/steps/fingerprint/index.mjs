@@ -6,7 +6,7 @@ import { createRegistry } from "../../contract/registry.mjs";
 import { assertFingerprinter } from "../../contract/contract.mjs";
 import names from "./names.mjs";
 
-export { fingerprintModules, fingerprintToFile, readFingerprintFile } from "./pipeline.mjs";
+export { checkFingerprintData, fingerprintModules, fingerprintToFile, readFingerprintFile } from "./pipeline.mjs";
 
 export const fingerprinters = createRegistry("fingerprinter");
 fingerprinters.register(names);

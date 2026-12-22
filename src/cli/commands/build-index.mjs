@@ -19,18 +19,21 @@ export async function runIndex(options) {
 
   ui.title("index", key);
 
-  for (const pkg of packageFolders(options.output)) {
-    for (const version of subdirs(path.join(options.output, pkg))) {
-      const dir = path.join(options.output, pkg, version);
+  const folders = packageFolders(options.output).flatMap((pkg) =>
+    subdirs(path.join(options.output, pkg)).map((version) => path.join(options.output, pkg, version)));
+
+  ui.liveStart("versions", { total: folders.length, unit: "versions" });
+  try {
+    for (const dir of folders) {
       const libraryJson = path.join(dir, "library.json");
       const libraryDir = path.join(dir, "library");
-      if (!fs.existsSync(libraryJson)) { skipped++; continue; }
+      if (!fs.existsSync(libraryJson)) { skipped++; ui.liveStep(); continue; }
 
       const meta = JSON.parse(readText(libraryJson));
       const file = path.join(options.output, "_fingerprints", safeName(meta.package), meta.version, `${key}.json`);
 
       if (!fs.existsSync(file)) {
-        if (!fs.existsSync(libraryDir)) { skipped++; continue; } // archived, nothing to fingerprint from
+        if (!fs.existsSync(libraryDir)) { skipped++; ui.liveStep(); continue; } // archived, nothing to fingerprint from
         ui.stageStart(`${meta.package}@${meta.version}`);
         try {
           await fingerprintToFile(libraryDir, file, fingerprinter, {
@@ -45,8 +48,13 @@ export async function runIndex(options) {
         computed++;
       }
       index.addVersion(meta.package, meta.version, readFingerprintFile(file));
+      ui.liveStep();
     }
+  } catch (error) {
+    ui.liveEnd({ ok: false });
+    throw error;
   }
+  ui.liveEnd({ extra: computed ? `${computed} fingerprinted now` : "" });
 
   if (index.versions.length === 0) fail("No library version to index. Run `tpl-rn add <package>` first.");
 

@@ -2,22 +2,29 @@
 // tpl-rn: third-party library detection for React Native (Hermes) apps. Run with --help.
 
 import { parseCli } from "./src/cli/options.mjs";
-import { runAdd } from "./src/cli/commands/add/index.mjs";
-import { runDetect } from "./src/cli/commands/detect.mjs";
-import { runIndex } from "./src/cli/commands/build-index.mjs";
-import { runTune } from "./src/cli/commands/tune/index.mjs";
-import { error as printError, isVerbose, setVerbose } from "./src/utils/ui.mjs";
-
-const commands = { add: runAdd, detect: runDetect, index: runIndex, tune: runTune };
+import { hintFor } from "./src/cli/hints.mjs";
+import { error as printError, finished, interrupted, isVerbose, setVerbose } from "./src/utils/ui.mjs";
+import { removeRunningOutputs } from "./src/utils/utils.mjs";
 
 async function main() {
-  const options = parseCli(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  const options = parseCli(argv);
   setVerbose(options.verbose);
-  await commands[options.command](options);
+
+  process.on("SIGINT", () => {
+    interrupted(removeRunningOutputs());
+    process.exit(130);
+  });
+
+  // loaded here, not at the top, so a missing package (npm install not run) is reported with a hint
+  const { HANDLERS } = await import("./src/cli/dispatch.mjs");
+  const started = Date.now();
+  await HANDLERS[options.command](options);
+  finished(Date.now() - started);
 }
 
 main().catch((error) => {
-  printError(error.message);
+  printError(error.message, hintFor(error));
   if (isVerbose() && error.stack) console.error(error.stack);
   process.exit(1);
 });

@@ -53,6 +53,14 @@ export function versionCoverage(truths, indexVersions) {
   return { withVersion, inIndex };
 }
 
+// Library names for tune.indexScope "truth": every name in any app's truth, plus the ignore list (those libraries
+// are in the index on purpose, to compete with look-alikes). A closed world: no unrelated library can be a false positive.
+export function truthLibraryNames(truth, ignore = []) {
+  const names = new Set(ignore);
+  for (const libraries of truth.values()) for (const name of libraries.keys()) names.add(name);
+  return names;
+}
+
 // One row per mistake of the best configuration: which app, which library, false positive or false negative.
 // perApp: [{ key, falsePositives: [lib], missed: [name] }], truths: Map(app -> Map(name -> Set | null)).
 export function errorRows(perApp, truths) {

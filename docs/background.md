@@ -20,7 +20,7 @@ Metro minifies release bundles with Terser. This is not real obfuscation and not
 | Control flow              | may be simplified, but not systematically flattened         |
 | String encryption         | not performed                                               |
 
-**What this means for detection:** names are unreliable, but property names, string literals and the overall structure survive. These are the features the fingerprint is built on (see [How it works](how-it-works.md#fingerprint-features)).
+**What this means for detection:** the names of variables and functions are unreliable, but property names, string literals and globals survive. The fingerprint is built on these (see [How it works](../README.md#how-it-works)).
 
 ## 2. How often do apps change the minifier settings?
 
@@ -29,7 +29,7 @@ We analyzed 51,407 repositories.
 - **Metro configuration present:** 17,578 repositories (34%). Metro uses its default configuration when no file exists, so we assume the other 66% also build with the default minifier settings.
 - **Settings explicitly customized:** very rare.
 
-| Measure                                                  | Projects | % of repositories | % of config files |
+| Measure                                                  | Count    | % of repositories | % of config files |
 | -------------------------------------------------------- | -------: | ----------------: | ----------------: |
 | Config mentions `minifierConfig`                         |       69 |             0.13% |             0.36% |
 | ...of which mention `compress`                           |       47 |                 - |                 - |
@@ -70,9 +70,9 @@ fn19.spread = (arg0) => { let closure_0 = arg0; return (arg0) => closure_0.apply
 function spread$1(arg0) { let closure_0 = arg0; return function wrap(arg0) { return closure_0.apply(null, arg0); }; }
 ```
 
-This is why fingerprints are built from canonical forms (see [How it works](how-it-works.md)) and not from the decompiled text.
+This is why fingerprints are built from the names each function uses (see [How it works](../README.md#how-it-works)) and not from the decompiled text.
 
-> **Note:** by default, React Native does not use the compiler from the `hermes-compiler` npm package. It downloads the Hermes sources and builds them with CMake, unless the user supplies a prebuilt compiler. The npm package is only the last resort, when no prebuilt compiler exists and the CMake build fails.
+> **Note:** which Hermes compiler an app uses depends on its React Native version. React Native 0.89 (the version this tool builds libraries with) uses, in this order: the compiler set in the project (`hermesCommand`), one built from the Hermes sources if the project builds them, and otherwise the prebuilt compiler from the `hermes-compiler` npm package. This tool compiles libraries with its own `hermesc` (see [Install](../README.md#install-on-linuxmacoswindows)).
 
 ## 4. Compiling a single library
 

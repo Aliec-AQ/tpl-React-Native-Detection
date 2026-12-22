@@ -12,6 +12,37 @@ A React Native app ships all its JavaScript as one Hermes bytecode bundle. The A
 packages inside, so APK scanners can't tell which libraries (or vulnerable versions, or licenses) an app
 contains. Comparing raw code does not work either: the same library compiles differently in every app.
 
+## Quick start (Docker)
+
+The easiest way to run it: the only thing to install is [Docker](https://docs.docker.com/get-started/get-docker/).
+In this folder:
+
+```bash
+docker compose run --rm tpl     # opens a Linux shell in this folder (the first time, it builds the image)
+```
+
+Then, in that shell:
+
+```bash
+npm install                     # first time only
+tpl-rn doctor                   # checks the setup
+tpl-rn add axios 1.9.0          # build a library (the first add also sets up React Native, a few minutes)
+tpl-rn index                    # build the index from the added libraries
+tpl-rn detect /apks/app.apk     # find the libraries in an app
+```
+
+- Put your apps in `apks/`: the shell sees them in `/apks`. For another folder, set `TPL_APKS` before opening the
+  shell (PowerShell: `$env:TPL_APKS="C:/my/apks"`, bash: `export TPL_APKS=/my/apks`).
+- `detect` only finds libraries that are in the index. With an existing index, put it in `output/_index/` and skip
+  `add` and `index`.
+- The folder is mounted, not copied: code changes apply at once and results stay in `output/`.
+- On a Linux host, first `chmod +x scripts/hermes-compiler/hermesc scripts/hermes-decomp/hermes-decomp`.
+- `index` and `tune` on thousands of libraries need a 12 GB heap: give Docker more memory than that.
+- Don't run `add` in Docker and directly on Windows at the same time, and redo a stage (`add --from`) on the system
+  that built the library.
+
+To run it without Docker, see [Requirements and install](#requirements-and-install).
+
 ## How it works
 
 Build a reference of library fingerprints once, then look for them in apps.
@@ -27,22 +58,24 @@ detect <apk>    extract > decompile > split > fingerprint > match against the in
   variables and reorder code, but they cannot rename the properties code reads and writes.
 - **Matcher `assign`** (`src/steps/matching/assign.mjs`): rare names weigh more (IDF). A library function
   counts as found only when one app function contains it, one-to-one. The version is picked by a weighted
-  Jaccard over the names that differ between versions.
+  Jaccard over the names that differ between versions. A small library with a weak score is still reported when
+  a library already found contains or imports its code ("dependency rescue", `depScore`; `groups.mjs`).
 - **Matcher `rare`** (`src/steps/matching/rare.mjs`, the default): runs `assign`, then adds libraries whose
   unique names sit close together in the app (Metro numbers a package's files next to each other), which
   finds libraries the app's compiler rewrote.
 
 The interfaces between the steps are in `src/contract/contract.mjs`. A new fingerprinter or matcher is one
 file plus one `register` line in `src/steps/fingerprint/index.mjs` or `src/steps/matching/index.mjs`.
-Earlier fingerprinters and matchers (winnow, minhash, anchors, graph, idf, lsh) are archived in
-`../workspace/archive/fingerprinters-and-matchers`, with their results.
+Earlier fingerprinters and matchers (winnow, minhash, anchors, graph, idf, lsh) are archived with their results in
+the project's `workspace/` folder, which is not part of this repository.
 
 ## Best configuration and results
 
 `tpl.config.json`: fingerprint `names` `{ w: 3, minNames: 4, small: 10 }` + matcher `rare` `{ rescue: 0.5 }`
-(these are also the code defaults). `tpl.heldout.json` (same, with the held-out truth) is in `../workspace/archive/evaluation/configs/`.
+(these are also the code defaults, with `depScore` 0.3).
 
-Micro F1 at library level (precision / recall / macro F1):
+Micro F1 at library level, measured on 13-14 December 2026, **before** dependency rescue was added; not measured
+again since:
 
 | Data | Micro F1 | Precision | Recall | Macro F1 | Version accuracy |
 | ---- | -------- | --------- | ------ | -------- | ---------------- |
@@ -53,9 +86,20 @@ Micro F1 at library level (precision / recall / macro F1):
 \* A found library that is a (transitive) npm dependency of a library the app lists is not counted as a false
 positive: it is really in the bundle, but `package.json` only lists direct dependencies.
 
+Dependency rescue (21 December 2026), on the 46 tuning APKs, with a ground truth that also lists dependencies two
+levels deep (`expand-truth`). These APKs were used for tuning, so the scores are optimistic, and they can't be
+compared with the table above (other apps, other ground truth):
+
+| Setting | Micro F1 | Precision | Recall | Macro F1 | Version accuracy |
+| ------- | -------- | --------- | ------ | -------- | ---------------- |
+| Without dependency rescue | 69.7 % | 87.9 % | 57.8 % | 66.7 % | 61.1 % |
+| With it (`depScore` 0.3, the default) | **72.4 %** | 86.0 % | 62.5 % | 69.4 % | 62.2 % |
+
 ## Requirements and install
 
-- Node.js 20 or newer, `npm` on the `PATH`
+Only to run it without Docker (otherwise see [Quick start](#quick-start-docker)).
+
+- Node.js 20 or newer (22.11 or newer for `add`: React Native needs it), `npm` on the `PATH`
 - `npm install` (for `@babel/parser`)
 - Hermes tools: `hermesc` (compiler, for `add`) and `hermes-decomp` (decompiler, for `add` and `detect`), per OS
   as below. `tools.hermesc` / `tools.hermesDecomp` in the config take one path, or paths keyed by OS
@@ -63,56 +107,63 @@ positive: it is really in the bundle, but `package.json` only lists direct depen
 
 ### Install on Linux/macOS/Windows
 
-| | hermes-decomp (default path) | hermesc |
+| | hermes-decomp | hermesc |
 |---|---|---|
-| Windows | `scripts/hermes-decomp/hermes-decomp.exe` | `scripts/hermes-compiler/hermesc.exe` |
-| Linux x86_64 / arm64 | `scripts/hermes-decomp/linux/hermes-decomp` | from `environment/` (x86_64 only) |
-| macOS Apple Silicon | `scripts/hermes-decomp/macos/hermes-decomp` | from `environment/` |
+| Windows | included: `scripts/hermes-decomp/hermes-decomp.exe` | included: `scripts/hermes-compiler/hermesc.exe` |
+| Linux x86_64 | included: `scripts/hermes-decomp/hermes-decomp` (needs glibc 2.39 or newer) | included: `scripts/hermes-compiler/hermesc` |
+| Linux arm64 | download to `scripts/hermes-decomp/linux/hermes-decomp` | no build |
+| macOS Apple Silicon | download to `scripts/hermes-decomp/macos/hermes-decomp` | from `environment/` |
+| macOS Intel | no build: build it from source and set `tools.hermesDecomp.darwin` | from `environment/` |
 
-hermes-decomp: download the archive for your OS from the
-[Symbiotic hermes-decomp releases](https://github.com/SymbioticSec/hermes-decomp/releases), the **same version
-as the Windows exe (v0.2.4)**: `hermes-decomp-v0.2.4-linux-x86_64.tar.gz`, `-linux-arm64.tar.gz` or
-`-macos-arm64.tar.gz`. Check it against `SHA256SUMS` from the same release, unpack it so the binary ends up at the
-path above, and make it executable:
+The included tools are the same versions on Windows and Linux: hermes-decomp 0.2.4 and hermesc for HBC 98 (Hermes
+bytecode version 98). On Linux, make them executable:
+`chmod +x scripts/hermes-compiler/hermesc scripts/hermes-decomp/hermes-decomp`.
+
+To download hermes-decomp, take the archive for your OS from the
+[Symbiotic hermes-decomp releases](https://github.com/SymbioticSec/hermes-decomp/releases), in the **same version
+(v0.2.4)**: `hermes-decomp-v0.2.4-linux-arm64.tar.gz` or `-macos-arm64.tar.gz`. Check it against `SHA256SUMS` from
+the same release, unpack it so the binary ends up at the path above, and make it executable. On macOS:
 
 ```bash
-sha256sum -c --ignore-missing SHA256SUMS        # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
-mkdir -p scripts/hermes-decomp/linux && tar -xzf hermes-decomp-v0.2.4-linux-x86_64.tar.gz -C scripts/hermes-decomp/linux
-chmod +x scripts/hermes-decomp/linux/hermes-decomp   # move the binary there if the archive has a subfolder
+shasum -a 256 -c --ignore-missing SHA256SUMS
+mkdir -p scripts/hermes-decomp/macos && tar -xzf hermes-decomp-v0.2.4-macos-arm64.tar.gz -C scripts/hermes-decomp/macos
+chmod +x scripts/hermes-decomp/macos/hermes-decomp   # move the binary there if the archive has a subfolder
 ```
 
-Intel Macs: there is no hermes-decomp build; build it from source and set `tools.hermesDecomp.darwin`.
+On macOS, hermesc comes from the `hermes-compiler` npm package that the first `add` installs in `environment/`
+(`chmod +x` it if npm left it non-executable), or set `tools.hermesc.darwin` to another build.
 
-hermesc: on Linux/macOS it is taken automatically from the `hermes-compiler` npm package that the first
-`node cli.mjs add` installs in `environment/` (`hermesc/linux64-bin/hermesc` or `hermesc/osx-bin/hermesc`;
-`chmod +x` it if npm left it non-executable), or set `tools.hermesc.linux` / `.darwin` to another build.
-Linux arm64 has no such build.
-
-**Results depend on the compiler.** A different hermesc than the Windows exe produces different library
-bytecode: the Windows exe emits HBC 98, the environment's hermesc (hermes-compiler 260318099.0.9) emits HBC 99.
-When you switch compiler (or OS), rebuild the libraries (`add --from hbc`) and the index, and re-check the
-scores with `tune` before comparing with the numbers above.
+**Results depend on the compiler.** The included hermesc emits HBC 98; the one in `environment/` (hermes-compiler
+260318099.0.9) emits HBC 99 and so produces different library bytecode. When you switch between them, rebuild the
+libraries (`add --from hbc`) and the index, and re-check the scores with `tune` before comparing with the numbers
+above. Switching between Windows and Linux x86_64 with the included tools needs no rebuild.
 
 ## Commands
 
+In the Docker shell the command is `tpl-rn`; without Docker, write `node cli.mjs` instead.
+
 ```bash
-node cli.mjs add axios 1.8.0            # build one library version
-node cli.mjs add --bulk libraries.json  # many at once
-node cli.mjs index                      # build the reverse index
-node cli.mjs detect app-release.apk     # find the libraries in an app
-node cli.mjs tune                       # score parameters against tune.truth
-node cli.mjs --help                     # all flags and config keys
+tpl-rn doctor                   # check that this machine has everything
+tpl-rn add axios 1.8.0          # build one library version
+tpl-rn add --bulk libraries.json  # many at once
+tpl-rn index                    # build the reverse index
+tpl-rn detect app-release.apk   # find the libraries in an app; also writes an HTML report
+tpl-rn detect apks/             # every .apk/.hbc in a folder, summary table at the end
+tpl-rn tune                     # score parameters against the ground truth
+tpl-rn expand-truth truth.json  # add the libraries' own dependencies to a ground truth
+tpl-rn --help                   # all flags and config keys
 ```
 
-Every stage is cached; `--from <stage>` redoes a stage and the ones after it. Settings live in
-`tpl.config.json` (or `--config <file>`).
+`tune` needs a ground-truth file, `{ "app.apk": ["lib", "lib@1.2.3"] }`: set its path in `tune.truth`.
 
-The evaluation scripts that produced the numbers above (score-all, fp-experiment, the whole-dataset job) and
-their truth/config files are in `../workspace/archive/evaluation/` with a README of each file and the exact commands.
+Every stage is cached; `--from <stage>` redoes a stage and the ones after it. Ctrl+C deletes the stage that
+was running, so running the same command again carries on. Settings live in `tpl.config.json` (or
+`--config <file>`). `index` and `tune` need a Node heap of about 12 GB on thousands of libraries. The Docker shell sets
+it; without Docker, set `NODE_OPTIONS=--max-old-space-size=12288` yourself (`doctor` shows the line for your OS).
 
-Tests: `node --test test/*.test.mjs` (synthetic, no Hermes tools needed).
+The evaluation scripts, the ground-truth files and the tests are not part of this repository.
 
 ## More
 
 - [Background notes](docs/background.md): what Metro and Hermes do to library code
-- [Metro config report](docs/metro_config_report.md)
+- [Metro config report](docs/metro_config_report.md): how often apps change Metro's minifier settings
